@@ -94,3 +94,24 @@ def test_unacked_message_redelivered_via_autoclaim(rbus):
     # A replacement consumer claims the stale pending entry on startup.
     got2 = _consume_one(rbus, "bus:events", "workers", "w-2", min_idle_ms=0)
     assert got2 == got1
+
+
+def test_history_count_zero_returns_empty(rbus):
+    rbus.publish("s", {"a": "1"})
+    assert rbus.history("s", count=0) == []
+
+
+def test_subscribe_accepts_partial_last_ids(rbus):
+    import threading
+
+    rbus.publish("s1", {"v": "1"})
+    rbus.publish("s2", {"v": "2"})
+    stop = threading.Event()
+    seen = []
+    for s, _mid, fields in rbus.subscribe(
+        ["s1", "s2"], last_ids={"s1": "0"}, block_ms=50, stop=stop
+    ):
+        seen.append((s, fields["v"]))
+        if len(seen) >= 2:
+            stop.set()
+    assert set(seen) == {("s1", "1"), ("s2", "2")}

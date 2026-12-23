@@ -35,7 +35,9 @@ class RedisBus:
         count: int | None = None,
         reverse: bool = False,
     ) -> list[tuple[str, dict[str, str]]]:
-        kwargs = {"count": count} if count else {}
+        if count is not None and count <= 0:
+            return []
+        kwargs = {"count": count} if count is not None else {}
         if reverse:
             return self._r.xrevrange(stream, end, start, **kwargs)
         return self._r.xrange(stream, start, end, **kwargs)
@@ -53,7 +55,7 @@ class RedisBus:
         while True:
             if stop is not None and stop.is_set():
                 return
-            streams_to_read = {s: last_ids[s] for s in streams}
+            streams_to_read = {s: last_ids.get(s, "0") for s in streams}
             result = self._r.xread(streams_to_read, count=count, block=block_ms)
             if stop is not None and stop.is_set():
                 return

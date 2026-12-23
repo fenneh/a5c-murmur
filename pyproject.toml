@@ -42,6 +42,7 @@ a5c-murmur = "a5c_murmur.server.app:main"
 
 [project.urls]
 Homepage = "https://github.com/fenneh/a5c-murmur"
+Repository = "https://github.com/fenneh/a5c-murmur"
 Issues = "https://github.com/fenneh/a5c-murmur/issues"
 
 [build-system]

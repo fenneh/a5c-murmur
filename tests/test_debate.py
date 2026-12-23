@@ -116,3 +116,20 @@ def test_wait_collects_each_message_exactly_once(bus):
     assert sorted(out.signers) == ["a", "b"]
     assert len(out.messages) == 3
     assert len({m.msg_id for m in out.messages}) == 3
+
+
+def test_wait_checks_once_when_timeout_is_zero(bus):
+    d = Debate("t", bus)
+    d.post(agent="a", kind="agree", action={"x": 1})
+    d.post(agent="b", kind="agree", action={"x": 1})
+    out = d.wait_for_decision(quorum=2, timeout_s=0)
+    assert out.status == "agreed"
+    assert sorted(out.signers) == ["a", "b"]
+
+
+def test_wait_rejects_invalid_quorum(bus):
+    import pytest
+
+    d = Debate("t", bus)
+    with pytest.raises(ValueError, match="quorum"):
+        d.wait_for_decision(quorum=0)

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -66,40 +68,67 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_task ON tool_calls(task_id, ts);
 class Journal:
     def __init__(self, path: str | Path = "a5c_murmur.db"):
         self.path = Path(path)
-        self._conn: sqlite3.Connection | None = None
+        self._tls = threading.local()
+        self._conns: list[sqlite3.Connection] = []
+        self._conns_lock = threading.Lock()
+        self._schema_ready = False
+        self._init_lock = threading.Lock()
 
     def _connect(self) -> sqlite3.Connection:
-        if self._conn is not None:
-            return self._conn
-        conn = sqlite3.connect(self.path, check_same_thread=False)
+        conn = getattr(self._tls, "conn", None)
+        if conn is not None:
+            return conn
+        conn = sqlite3.connect(self.path)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.executescript(SCHEMA)
-        self._conn = conn
+        conn.execute("PRAGMA busy_timeout=5000")
+        if not self._schema_ready:
+            with self._init_lock:
+                if not self._schema_ready:
+                    conn.executescript(SCHEMA)
+                    self._schema_ready = True
+        self._tls.conn = conn
+        with self._conns_lock:
+            self._conns.append(conn)
         return conn
 
     def init(self) -> None:
         self._connect()
 
+    def close(self) -> None:
+        """Close all SQLite connections opened by this journal."""
+        with self._conns_lock:
+            conns = list(self._conns)
+            self._conns.clear()
+        for conn in conns:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        self._tls = threading.local()
+
+    def __enter__(self) -> Journal:
+        self.init()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
     # ---- tasks ----------------------------------------------------
     def open_task(
         self, task_id: str, *, label: str | None = None, extra: dict[str, Any] | None = None
     ) -> None:
-        import time as _t
-
         conn = self._connect()
         conn.execute(
             "INSERT OR IGNORE INTO tasks(task_id, label, created_at, extra) VALUES (?, ?, ?, ?)",
-            (task_id, label, _t.time(), json.dumps(extra or {})),
+            (task_id, label, time.time(), json.dumps(extra or {})),
         )
         conn.commit()
 
     def close_task(self, task_id: str) -> None:
-        import time as _t
-
         conn = self._connect()
-        conn.execute("UPDATE tasks SET closed_at = ? WHERE task_id = ?", (_t.time(), task_id))
+        conn.execute("UPDATE tasks SET closed_at = ? WHERE task_id = ?", (time.time(), task_id))
         conn.commit()
 
     def prune(self, *, before: float) -> int:
@@ -107,17 +136,17 @@ class Journal:
         their messages, decisions, and tool calls. Returns the number of
         tasks removed. Call periodically; nothing prunes automatically."""
         conn = self._connect()
-        ids = [
-            r["task_id"]
-            for r in conn.execute("SELECT task_id FROM tasks WHERE created_at < ?", (before,))
-        ]
-        if not ids:
-            return 0
-        marks = ",".join("?" * len(ids))
-        for table in ("messages", "tool_calls", "decisions", "tasks"):
-            conn.execute(f"DELETE FROM {table} WHERE task_id IN ({marks})", ids)
-        conn.commit()
-        return len(ids)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            subquery = "SELECT task_id FROM tasks WHERE created_at < ?"
+            for table in ("messages", "tool_calls", "decisions"):
+                conn.execute(f"DELETE FROM {table} WHERE task_id IN ({subquery})", (before,))
+            cur = conn.execute("DELETE FROM tasks WHERE created_at < ?", (before,))
+            conn.commit()
+            return cur.rowcount
+        except BaseException:
+            conn.rollback()
+            raise
 
     def list_tasks(self, *, limit: int = 50) -> list[dict[str, Any]]:
         conn = self._connect()
@@ -196,13 +225,11 @@ class Journal:
         result_preview: str = "",
         round: int = 0,
     ) -> None:
-        import time as _t
-
         conn = self._connect()
         conn.execute(
             "INSERT INTO tool_calls(task_id, agent, tool, args_json, result_preview, round, ts) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (task_id, agent, tool, json.dumps(args), result_preview, round, _t.time()),
+            (task_id, agent, tool, json.dumps(args), result_preview, round, time.time()),
         )
         conn.commit()
 

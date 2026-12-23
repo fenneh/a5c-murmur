@@ -56,10 +56,9 @@ def api_agents():
     status_keys = bus.keys("agent:*:status")
     out = []
     for key in sorted(status_keys):
-        parts = key.split(":")
-        if len(parts) < 3:
+        if not (key.startswith("agent:") and key.endswith(":status")):
             continue
-        role = parts[1]
+        role = key.removeprefix("agent:").removesuffix(":status")
         status = bus.hget_all(key)
         last_seen = float(status.get("last_seen", "0") or "0")
         age = time.time() - last_seen if last_seen else None
@@ -140,7 +139,7 @@ def api_agent(role: str):
         "age_seconds": time.time() - last_seen if last_seen else None,
         "active_tasks": int(status.get("active_tasks", "0") or "0"),
         "last_error": status.get("last_error"),
-        "stale": last_seen and (time.time() - last_seen) > 120,
+        "stale": bool(last_seen and (time.time() - last_seen) > 120),
         # Anything else the bus put in the status hash (custom adapters
         # may add fields like tokens_today_gbp, task, etc).
         "extra": {

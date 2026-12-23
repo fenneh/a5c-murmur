@@ -110,13 +110,15 @@ class Debate:
         - any agent posts an `abort`
         - `timeout_s` elapses
         """
-        deadline = time.time() + timeout_s
+        if quorum < 1:
+            raise ValueError("quorum must be >= 1")
+        deadline = time.time() + max(0.0, timeout_s)
         last_id: str | None = None
         agree_signers: dict[str, set[str]] = defaultdict(set)
         agree_actions: dict[str, dict[str, Any]] = {}
         all_messages: list[Message] = []
 
-        while time.time() < deadline:
+        while True:
             # Cursor over the stream: only read entries newer than the last
             # one seen, not the full history every poll.
             start = "-" if last_id is None else _id_after(last_id)
@@ -146,7 +148,10 @@ class Debate:
                             messages=all_messages,
                         )
 
-            time.sleep(poll_ms / 1000.0)
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            time.sleep(min(poll_ms / 1000.0, remaining))
 
         return DebateOutcome(
             status="timeout",

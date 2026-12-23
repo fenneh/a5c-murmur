@@ -34,7 +34,7 @@ class InMemoryBus:
             msg_id = _new_id(prev_id)
             self._streams[stream].append((msg_id, dict(fields)))
             if maxlen is not None and len(self._streams[stream]) > maxlen:
-                self._streams[stream] = self._streams[stream][-maxlen:]
+                self._streams[stream] = self._streams[stream][-maxlen:] if maxlen > 0 else []
             self._cv.notify_all()
             return msg_id
 
@@ -77,24 +77,24 @@ class InMemoryBus:
         while True:
             if stop is not None and stop.is_set():
                 return
+            batch: list[tuple[str, str, dict[str, str]]] = []
             with self._cv:
-                yielded = 0
                 for s in streams:
                     entries = self._streams.get(s, [])
                     cursor = last_ids.get(s, "0")
                     for msg_id, fields in entries:
                         if _gt(msg_id, cursor):
-                            yield s, msg_id, fields
+                            batch.append((s, msg_id, dict(fields)))
                             last_ids[s] = msg_id
-                            yielded += 1
-                            if yielded >= count:
+                            if len(batch) >= count:
                                 break
-                    if yielded >= count:
+                    if len(batch) >= count:
                         break
-                if yielded == 0:
+                if not batch:
                     self._cv.wait(timeout=timeout)
             if stop is not None and stop.is_set():
                 return
+            yield from batch
 
     def _ensure_group_locked(self, stream: str, group: str) -> None:
         key = (stream, group)
@@ -188,11 +188,8 @@ class InMemoryBus:
         import fnmatch
 
         with self._cv:
-            return [
-                k
-                for k in (*self._streams.keys(), *self._hashes.keys())
-                if fnmatch.fnmatch(k, pattern)
-            ]
+            all_keys = dict.fromkeys((*self._streams.keys(), *self._hashes.keys()))
+            return [k for k in all_keys if fnmatch.fnmatch(k, pattern)]
 
     def delete(self, *keys: str) -> int:
         n = 0
@@ -209,9 +206,10 @@ class InMemoryBus:
     def trim(self, stream: str, maxlen: int) -> int:
         with self._cv:
             entries = self._streams.get(stream, [])
-            removed = max(0, len(entries) - maxlen)
+            keep = max(0, maxlen)
+            removed = max(0, len(entries) - keep)
             if removed:
-                self._streams[stream] = entries[-maxlen:]
+                self._streams[stream] = entries[-keep:] if keep > 0 else []
             return removed
 
     def raw_client(self):
@@ -236,21 +234,9 @@ def _gt(a: str, b: str) -> bool:
 
 
 def _between(mid: str, start: str, end: str) -> bool:
-    if start != "-":
-        if not _gt(mid, _prev(start)):
-            return False
-    if end != "+":
-        if _gt(mid, end):
-            return False
+    parsed = _parse_id(mid)
+    if start != "-" and parsed < _parse_id(start):
+        return False
+    if end != "+" and parsed > _parse_id(end):
+        return False
     return True
-
-
-def _prev(mid: str) -> str:
-    if mid in {"0", "-"}:
-        return "0"
-    if mid == "+":
-        return mid
-    m, sq = _parse_id(mid)
-    if sq > 0:
-        return f"{m}-{sq - 1}"
-    return f"{m - 1}-9999999"

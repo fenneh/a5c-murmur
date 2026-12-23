@@ -169,3 +169,50 @@ def test_unacked_message_redelivered_via_claim(bus):
         bus.subscribe_group(["bus:events"], "workers", "w-3", block_ms=10, min_idle_ms=0, stop=stop)
     )
     assert got3 == []
+
+
+def test_subscribe_releases_lock_while_yielding(bus):
+    """A slow subscriber must not block other threads from publishing or
+    reading on the same InMemoryBus."""
+    bus.publish("s", {"i": "1"})
+    entered = threading.Event()
+    release = threading.Event()
+    published_concurrently = threading.Event()
+
+    def slow_consumer():
+        for _s, _mid, _fields in bus.subscribe(["s"], last_ids={"s": "0"}, block_ms=100):
+            entered.set()
+            release.wait(timeout=2)
+            break
+
+    t = threading.Thread(target=slow_consumer, daemon=True)
+    t.start()
+    assert entered.wait(timeout=2)
+
+    def other_publisher():
+        bus.publish("other", {"x": "1"})
+        published_concurrently.set()
+
+    p = threading.Thread(target=other_publisher, daemon=True)
+    p.start()
+    assert published_concurrently.wait(timeout=1.5), "subscribe() held lock across yield"
+    release.set()
+    t.join(timeout=2)
+    p.join(timeout=2)
+
+
+def test_trim_and_publish_maxlen_zero(bus):
+    bus.publish("s", {"i": "1"})
+    bus.publish("s", {"i": "2"})
+    assert bus.trim("s", maxlen=0) == 2
+    assert bus.history("s") == []
+
+    bus.publish("s", {"i": "3"}, maxlen=0)
+    assert bus.history("s") == []
+
+
+def test_history_start_zero_zero(bus):
+    bus.publish("s", {"i": "1"})
+    hist = bus.history("s", start="0-0")
+    assert len(hist) == 1
+    assert hist[0][1] == {"i": "1"}

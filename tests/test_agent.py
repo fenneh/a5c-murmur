@@ -234,3 +234,44 @@ def test_bounded_dispatch_blocks_read_loop(bus):
     agent.stop()
     t.join(timeout=3)
     assert sorted(started) == [str(i) for i in range(6)]
+
+
+def test_agent_validates_max_concurrent_and_accepts_init_overrides(bus):
+    import pytest
+
+    class Dynamic(Agent):
+        def handle_message(self, stream, msg_id, fields):
+            pass
+
+    with pytest.raises(ValueError, match="max_concurrent"):
+        Dynamic(bus=bus, max_concurrent=0)
+
+    a = Dynamic(bus=bus, role="custom", streams=["bus:a", "bus:b"])
+    assert a.role == "custom"
+    assert a.streams == ["bus:a", "bus:b"]
+
+
+def test_kill_switch_pause_resumes_status_and_stops_promptly(bus, tmp_path):
+    ks = tmp_path / "kill"
+    ks.write_text("paused")
+    received: list[str] = []
+
+    class Sink(Agent):
+        role = "resume-test"
+        streams = ["bus:resume"]
+
+        def handle_message(self, stream, msg_id, fields):
+            received.append(fields["i"])
+            self.stop()
+
+    agent = Sink(bus=bus, block_ms=50, kill_switch_path=str(ks))
+    t = _run_agent(agent)
+    time.sleep(0.1)
+    bus.publish("bus:resume", {"i": "1"})
+    time.sleep(0.2)
+    assert bus.hget("agent:resume-test:status", "status") == "paused"
+
+    ks.unlink()
+    bus.publish("bus:resume", {"i": "2"})
+    t.join(timeout=4)
+    assert received == ["2"]

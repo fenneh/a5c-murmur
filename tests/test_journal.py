@@ -76,3 +76,51 @@ def test_prune_noop_when_nothing_old(journal):
     journal.open_task("t")
     assert journal.prune(before=0) == 0
     assert [t["task_id"] for t in journal.list_tasks()] == ["t"]
+
+
+def test_journal_context_manager_and_concurrent_writes(tmp_path):
+    import threading
+
+    from a5c_murmur import Journal
+
+    errors: list[Exception] = []
+    with Journal(tmp_path / "concurrent.db") as j:
+
+        def worker(idx: int) -> None:
+            try:
+                for n in range(15):
+                    tid = f"t-{idx}-{n}"
+                    j.open_task(tid)
+                    j.record_message(
+                        Message.new(task_id=tid, agent=f"a{idx}", kind="propose", text="hi")
+                    )
+            except Exception as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+
+        assert not errors
+        assert len(j.list_tasks(limit=200)) == 60
+    assert j._conns == []
+
+
+def test_prune_handles_over_1000_tasks(tmp_path):
+    import time
+
+    from a5c_murmur import Journal
+
+    with Journal(tmp_path / "large.db") as j:
+        conn = j._connect()
+        ts = time.time() - 100
+        conn.executemany(
+            "INSERT INTO tasks(task_id, label, created_at, extra) VALUES (?, ?, ?, '{}')",
+            [(f"old-{i}", None, ts) for i in range(1100)],
+        )
+        conn.commit()
+        removed = j.prune(before=time.time())
+        assert removed == 1100
+        assert j.list_tasks() == []

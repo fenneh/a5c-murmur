@@ -54,6 +54,8 @@ class Agent(ABC):
         self,
         *,
         bus: BusAdapter | None = None,
+        role: str | None = None,
+        streams: list[str] | None = None,
         max_concurrent: int = 1,
         block_ms: int = 5000,
         heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
@@ -62,6 +64,12 @@ class Agent(ABC):
         durable: bool = False,
         claim_min_idle_ms: int = 60_000,
     ):
+        if max_concurrent < 1:
+            raise ValueError("max_concurrent must be >= 1")
+        if role is not None:
+            self.role = role
+        if streams is not None:
+            self.streams = list(streams)
         self.bus = bus or Bus.open()
         self.max_concurrent = max_concurrent
         self.block_ms = block_ms
@@ -98,7 +106,10 @@ class Agent(ABC):
         try:
             self._consume_loop()
         finally:
-            self._mark_status("stopped")
+            try:
+                self._mark_status("stopped")
+            except Exception:
+                pass
             if self._pool is not None:
                 self._pool.shutdown(wait=True)
 
@@ -124,15 +135,21 @@ class Agent(ABC):
                 block_ms=self.block_ms,
                 stop=self._stop,
             )
+        paused = False
         for stream, msg_id, fields in source:
             if self._stop.is_set():
                 break
             if self._kill_switch_engaged():
                 # Durable: the message stays pending (no ack) and is
                 # redelivered once the kill switch clears.
-                self._mark_status("paused")
-                time.sleep(2)
+                if not paused:
+                    self._mark_status("paused")
+                    paused = True
+                self._stop.wait(2.0)
                 continue
+            if paused:
+                self._mark_status("running")
+                paused = False
             self._dispatch(stream, msg_id, fields)
 
     def _dispatch(self, stream: str, msg_id: str, fields: dict[str, str]) -> None:
@@ -166,10 +183,13 @@ class Agent(ABC):
         except Exception as e:
             # Stay alive on individual handler errors. Log to status. No ack
             # in durable mode: the message stays pending for redelivery.
-            self.bus.hset(
-                STATUS_KEY_FMT.format(role=self.role),
-                {"last_error": f"{type(e).__name__}: {e}", "last_error_ts": str(time.time())},
-            )
+            try:
+                self.bus.hset(
+                    STATUS_KEY_FMT.format(role=self.role),
+                    {"last_error": f"{type(e).__name__}: {e}", "last_error_ts": str(time.time())},
+                )
+            except Exception:
+                pass
         else:
             if self.durable:
                 try:

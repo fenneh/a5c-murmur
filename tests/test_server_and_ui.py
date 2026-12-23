@@ -175,3 +175,10 @@ def test_api_limit_validation(client):
     assert client.get("/api/debates", params={"limit": 0}).status_code == 422
     assert client.get("/api/debates", params={"limit": 10000}).status_code == 422
     assert client.get("/api/bus/recent", params={"stream": "s", "limit": -1}).status_code == 422
+
+
+def test_api_agent_stale_is_boolean_when_last_seen_missing(app, client):
+    app.get_bus().hset("agent:nostamp:status", {"status": "running"})
+    r = client.get("/api/agents/nostamp")
+    assert r.status_code == 200
+    assert r.json()["stale"] is False
