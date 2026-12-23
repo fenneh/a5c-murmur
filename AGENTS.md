@@ -60,7 +60,7 @@ examples/              # Runnable demo scripts
 6. **Test thread hygiene (`tests/`)**:
    - `pyproject.toml` sets `pytest-timeout` to 30s (`timeout_method = "thread"`). Always pass `daemon=True` on background test threads and stop/join agents cleanly so CI runners never hang at exit.
 7. **Application-agnostic codebase**:
-   - Keep stream names, tests, examples, and docstrings generic—no consumer-specific names.
+   - Keep stream names, tests, examples, and docstrings generic-no consumer-specific names.
 
 ## Style & Conventions
 

@@ -62,11 +62,11 @@ Agent(
 ```
 
 Methods & properties:
-- `run() -> None` — installs `SIGTERM`/`SIGINT` handlers (when on main thread), starts heartbeat thread, writes `agent:{role}:status`, runs consume loop until `stop()`. Raises `RuntimeError` if `streams` is empty.
-- `stop() -> None` — signals graceful shutdown.
-- `track_spend(cost: float) -> None` — atomically adds `cost` to `agent:{role}:spend[YYYY-MM-DD]` (7-day TTL, resets at local midnight). If total > `daily_budget`, writes `kill_switch_path` and raises `BudgetExceeded`. No-op if `daily_budget <= 0`.
-- `spend_today: float` — current day's spend.
-- `engage_kill_switch(reason: str = "") -> None` — creates `kill_switch_path`. While the file exists, agents pointing to it set status `"paused"` and stop dispatching (in durable mode, messages remain unacked). Removing the file resumes `"running"`.
+- `run() -> None` - installs `SIGTERM`/`SIGINT` handlers (when on main thread), starts heartbeat thread, writes `agent:{role}:status`, runs consume loop until `stop()`. Raises `RuntimeError` if `streams` is empty.
+- `stop() -> None` - signals graceful shutdown.
+- `track_spend(cost: float) -> None` - atomically adds `cost` to `agent:{role}:spend[YYYY-MM-DD]` (7-day TTL, resets at local midnight). If total > `daily_budget`, writes `kill_switch_path` and raises `BudgetExceeded`. No-op if `daily_budget <= 0`.
+- `spend_today: float` - current day's spend.
+- `engage_kill_switch(reason: str = "") -> None` - creates `kill_switch_path`. While the file exists, agents pointing to it set status `"paused"` and stop dispatching (in durable mode, messages remain unacked). Removing the file resumes `"running"`.
 
 Delivery semantics:
 - `durable=False`: subscribes from `"$"` (stream tail); offline messages are missed.
@@ -97,7 +97,7 @@ Thread-safe SQLite (WAL) audit log. Supports context manager (`with Journal(path
 - `record_message(msg: Message)`, `messages_for(task_id)`
 - `record_decision(dec: Decision)`, `get_decision(task_id)`
 - `record_tool_call(*, task_id, agent, tool, args, result_preview="", round=0)`, `tool_calls_for(task_id)`
-- `prune(*, before: float) -> int` — atomically deletes tasks created before `before` (unix timestamp) and their child messages/decisions/tool_calls; returns deleted task count.
+- `prune(*, before: float) -> int` - atomically deletes tasks created before `before` (unix timestamp) and their child messages/decisions/tool_calls; returns deleted task count.
 
 ## HTTP Server & Endpoints
 
@@ -114,15 +114,15 @@ UI routes at `/ui`, `/ui/agents`, `/ui/debates`, `/ui/debates/{task_id}`.
 
 ## Environment Variables
 
-- `A5C_MURMUR_BUS` — `redis` | `memory` (default `redis`)
-- `REDIS_URL` — Redis URL (default `redis://localhost:6379`)
-- `A5C_MURMUR_DB` — SQLite journal path (default `~/.a5c-murmur/murmur.db`)
-- `A5C_MURMUR_HOST` — bind host (default `127.0.0.1`)
-- `A5C_MURMUR_PORT` — bind port (default `8001`)
+- `A5C_MURMUR_BUS` - `redis` | `memory` (default `redis`)
+- `REDIS_URL` - Redis URL (default `redis://localhost:6379`)
+- `A5C_MURMUR_DB` - SQLite journal path (default `~/.a5c-murmur/murmur.db`)
+- `A5C_MURMUR_HOST` - bind host (default `127.0.0.1`)
+- `A5C_MURMUR_PORT` - bind port (default `8001`)
 
 ## Examples
 
-- `examples/quickstart.py` — two agents reaching quorum + journaling on `InMemoryBus`
-- `examples/chatbot_demo.py` — two-agent conversation on `InMemoryBus`
-- `examples/debate_demo.py` — full propose/challenge/revise/agree cycle
-- `examples/redis_demo.py` — real Redis multi-process daemons
+- `examples/quickstart.py` - two agents reaching quorum + journaling on `InMemoryBus`
+- `examples/chatbot_demo.py` - two-agent conversation on `InMemoryBus`
+- `examples/debate_demo.py` - full propose/challenge/revise/agree cycle
+- `examples/redis_demo.py` - real Redis multi-process daemons

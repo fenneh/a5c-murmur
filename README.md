@@ -1,8 +1,8 @@
 # a5c-murmur
 
-A small communication bus for Python agents, plus a structured debate primitive for reaching quorum on a concrete action.
+A message bus for Python agents, plus a structured debate primitive for getting them to agree on an actual action.
 
-Backed by Redis Streams in production, with an in-memory adapter for tests and local scripts. The transport sits behind a small `BusAdapter` protocol so swapping in NATS, Kafka, or RabbitMQ doesn't touch your agent code.
+It uses Redis Streams by default for real deployments, and has an in-memory adapter for tests and local messing about. The transport sits behind a small `BusAdapter` protocol, so if you'd rather back it with NATS or Kafka you can write an adapter without changing your agent code.
 
 ```bash
 uv add a5c-murmur
@@ -23,12 +23,12 @@ class Reviewer(Agent):
         print("got", fields)
 
 
-Reviewer().run()  # heartbeats, bounded concurrency, graceful SIGTERM
+Reviewer().run()  # heartbeats, bounded concurrency, clean SIGTERM shutdown
 ```
 
-## Try it in 30 seconds
+## Quick play
 
-No Redis needed—the quickstart runs two agents on `InMemoryBus` and writes the outcome to a temp journal:
+You don't need Redis for the demo. Two agents run on `InMemoryBus`, agree on a config change, and write the decision to a temp journal:
 
 ```bash
 git clone https://github.com/fenneh/a5c-murmur && cd a5c-murmur
@@ -38,7 +38,7 @@ uv run python examples/quickstart.py
 
 ## Debates
 
-Instead of a plain yes/no vote, agents post typed messages (`propose`, `challenge`, `revise`, `agree`, `abort`) to a per-task stream until enough of them sign off on the exact same action payload:
+Agents post typed messages (`propose`, `challenge`, `revise`, `agree`, `abort`) onto a per-task stream until enough of them sign off on the same payload:
 
 ```python
 from a5c_murmur import Debate
@@ -56,19 +56,31 @@ outcome = debate.wait_for_decision(quorum=2, timeout_s=180)
 # outcome.action  -> {"verdict": "merge", "after": "rebase + fix flaky test"}
 ```
 
-Murmur doesn't care what your action dict means—it hashes the canonical sorted-key JSON and triggers consensus once `quorum` distinct agents agree on the same hash.
+Murmur has no idea what your action dict means. It sorts the keys, hashes the JSON, and calls it agreed once `quorum` different agents sign off on the same hash.
 
-## What else is in the box
+## Other bits in the box
 
-- **Durable delivery:** Pass `durable=True` to an `Agent` to consume via Redis consumer groups (at-least-once delivery, load-balancing across workers of the same role, and automatic reclaiming of crashed workers' pending messages).
-- **Daily spend cap & kill-switch:** Pass `daily_budget=` and `kill_switch_path=` to an `Agent` and call `self.track_spend(cost)` after billable calls. Totals are shared atomically across processes of the same role and reset at midnight; going over budget trips the kill-switch file and pauses consumers until you clear it.
-- **SQLite audit journal:** `Journal` logs tasks, debate transcripts, decisions, and tool calls in WAL mode, with explicit `journal.prune(before=...)` and stream `maxlen=` trimming when you want to bound disk/memory.
-- **Inspection UI:** Run `uv run a5c-murmur` (`http://127.0.0.1:8001/ui`) to watch live agent presence, recent debates, transcripts, and raw streams.
+By default an `Agent` subscribes from the stream tail, so anything published while it's down gets missed. Pass `durable=True` to use Redis consumer groups instead. Messages sit in the stream if nobody is running, and anything left unacked after a crash gets reclaimed later. Running multiple workers with the same role splits the work between them automatically. Because delivery is at-least-once, keep durable handlers idempotent.
 
-Runnable demos are in [`examples/`](examples/).
+If your agents are burning LLM credits, pass `daily_budget=` and `kill_switch_path=` and call `self.track_spend(cost)` after each billable op. Spend is tracked atomically in a shared hash per role and rolls over at midnight. Go over budget and it drops the kill-switch file, which pauses every agent watching that path until you delete the file.
 
-## Docs & references
+There's also a SQLite `Journal` (WAL mode) for keeping a log of tasks, transcripts, decisions, and tool calls. Nothing prunes itself automatically, so pass `maxlen=` on publishes and run `journal.prune(before=...)` on a schedule if you don't want disk usage creeping up.
 
-- [`llms.txt`](llms.txt) — full Python API, HTTP endpoints, env vars, and integration reference (handy for agents or quick lookup).
-- [`AGENTS.md`](AGENTS.md) — repo layout, invariants, and dev commands for contributors and coding agents.
-- Sibling package: [a5c-engram](https://github.com/fenneh/a5c-engram) (local-first agent memory).
+## Web UI
+
+Start the FastAPI server to keep an eye on live agent status, recent debates, transcripts, and raw streams:
+
+```bash
+uv run a5c-murmur
+# UI:  http://127.0.0.1:8001/ui
+# API: http://127.0.0.1:8001/api/
+```
+
+## Docs & links
+
+Runnable scripts live in [`examples/`](examples/).
+
+- [`llms.txt`](llms.txt) - full Python API, HTTP endpoints, and env vars (built for agents integrating this, or if you just want the dry reference)
+- [`AGENTS.md`](AGENTS.md) - repo layout, gotchas, and dev commands for coding agents working in here
+
+Pairs with [a5c-engram](https://github.com/fenneh/a5c-engram) if your agents also need memory.
