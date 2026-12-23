@@ -1,0 +1,128 @@
+# a5c-murmur
+
+> Lightweight agent communication bus (Redis Streams / in-memory) and structured debate consensus primitive for Python 3.11+, with a SQLite audit journal and FastAPI inspection UI.
+
+## Install
+
+```bash
+uv add a5c-murmur
+```
+
+Requires Redis on `REDIS_URL` for `RedisBus` (default). `InMemoryBus` needs no external services.
+
+## Public Python API
+
+Top-level exports (`from a5c_murmur import ...`):
+`Bus`, `BusAdapter`, `Agent`, `BudgetExceeded`, `Debate`, `DebateOutcome`, `Journal`, `Message`, `MessageKind`, `Decision`.
+Concrete adapters: `from a5c_murmur.bus import InMemoryBus`, `from a5c_murmur.bus.redis_bus import RedisBus`.
+
+### `Bus` & `BusAdapter`
+
+```python
+Bus.open(*, kind: str | None = None, url: str | None = None) -> BusAdapter
+```
+`kind` defaults to `A5C_MURMUR_BUS` or `"redis"`. Accepts `"redis"`, `"memory"`, `"in_memory"`, `"fake"`.
+
+`BusAdapter` protocol (`a5c_murmur.bus.base`):
+- `publish(stream: str, fields: dict[str, str], *, maxlen: int | None = None) -> str`
+- `history(stream: str, *, start: str = "-", end: str = "+", count: int | None = None, reverse: bool = False) -> list[tuple[str, dict[str, str]]]`
+- `subscribe(streams: list[str], *, last_ids: dict[str, str] | None = None, block_ms: int = 5000, count: int = 10, stop: threading.Event | None = None) -> Iterator[tuple[str, str, dict[str, str]]]`
+- `subscribe_group(streams: list[str], group: str, consumer: str, *, block_ms: int = 5000, count: int = 10, min_idle_ms: int = 60_000, stop: threading.Event | None = None) -> Iterator[tuple[str, str, dict[str, str]]]`
+- `ack(stream: str, group: str, msg_id: str) -> None`
+- `hset(key: str, fields: dict[str, str]) -> None`
+- `hget(key: str, field: str) -> str | None`
+- `hincrby_float(key: str, field: str, amount: float) -> float`
+- `hget_all(key: str) -> dict[str, str]`
+- `expire(key: str, seconds: int) -> bool`
+- `keys(pattern: str) -> list[str]`
+- `delete(*keys: str) -> int`
+- `trim(stream: str, maxlen: int) -> int`
+- `raw_client() -> object` (`redis-py` client on `RedisBus`; raises `NotImplementedError` on `InMemoryBus`)
+
+`RedisBus(url=None, *, decode_responses=True, client=None)` supports injecting a pre-built client (e.g. `fakeredis`).
+
+### `Agent`
+
+Subclass `Agent`, set `role` and `streams` (class attributes or constructor kwargs), and implement `handle_message(self, stream: str, msg_id: str, fields: dict[str, str]) -> None`.
+
+```python
+Agent(
+    *,
+    bus: BusAdapter | None = None,
+    role: str | None = None,
+    streams: list[str] | None = None,
+    max_concurrent: int = 1,          # must be >= 1; bounds dispatch with a semaphore
+    block_ms: int = 5000,
+    heartbeat_interval_s: float = 30.0,
+    kill_switch_path: str | None = None,
+    daily_budget: float = 0.0,        # 0 disables tracking
+    durable: bool = False,
+    claim_min_idle_ms: int = 60_000,
+)
+```
+
+Methods & properties:
+- `run() -> None` — installs `SIGTERM`/`SIGINT` handlers (when on main thread), starts heartbeat thread, writes `agent:{role}:status`, runs consume loop until `stop()`. Raises `RuntimeError` if `streams` is empty.
+- `stop() -> None` — signals graceful shutdown.
+- `track_spend(cost: float) -> None` — atomically adds `cost` to `agent:{role}:spend[YYYY-MM-DD]` (7-day TTL, resets at local midnight). If total > `daily_budget`, writes `kill_switch_path` and raises `BudgetExceeded`. No-op if `daily_budget <= 0`.
+- `spend_today: float` — current day's spend.
+- `engage_kill_switch(reason: str = "") -> None` — creates `kill_switch_path`. While the file exists, agents pointing to it set status `"paused"` and stop dispatching (in durable mode, messages remain unacked). Removing the file resumes `"running"`.
+
+Delivery semantics:
+- `durable=False`: subscribes from `"$"` (stream tail); offline messages are missed.
+- `durable=True`: consumer group `group=role`, `consumer=f"{role}-{pid}"`. Group starts at `"$"` on first creation. On startup, claims stale pending entries idle >= `claim_min_idle_ms`. Acks only after `handle_message()` returns without raising. Handlers must be idempotent.
+
+### `Debate` & Schema
+
+```python
+Debate.open(task_id: str, *, channel: BusAdapter | None = None, roster: list[str] | None = None, maxlen: int | None = None) -> Debate
+```
+Stream key is `task:{task_id}:debate`.
+
+- `debate.post(*, agent: str, kind: MessageKind | str, text: str = "", action: dict[str, Any] | None = None, round: int = 0, in_reply_to: str | None = None) -> Message`
+- `debate.history() -> list[Message]`
+- `debate.wait_for_decision(*, quorum: int = 2, timeout_s: float = 180.0, poll_ms: int = 500) -> DebateOutcome`
+  Raises `ValueError` if `quorum < 1`. Checks stream at least once even if `timeout_s == 0`. Returns `DebateOutcome(status, action, action_hash, signers, messages, decided_at)` where `status` is `"agreed"`, `"aborted"`, or `"timeout"`. `outcome.to_decision(task_id, rationale="") -> Decision`.
+- `Debate.tally_agreements(messages: list[Message]) -> dict[str, set[str]]`
+
+`MessageKind(StrEnum)`: `"intro"`, `"research"`, `"propose"`, `"challenge"`, `"revise"`, `"agree"`, `"decide"`, `"abort"`, `"system"`, `"user"`.
+`action_hash(action)` (`a5c_murmur.schema`): 16-char SHA-256 hex prefix of sorted-key compact JSON (`None` for `None` or `{}`).
+
+### `Journal`
+
+Thread-safe SQLite (WAL) audit log. Supports context manager (`with Journal(path) as j:`) and `j.close()`.
+
+- `Journal(path: str | Path = "a5c_murmur.db")`, `init()`
+- `open_task(task_id, *, label=None, extra=None)`, `close_task(task_id)`, `list_tasks(*, limit=50)`
+- `record_message(msg: Message)`, `messages_for(task_id)`
+- `record_decision(dec: Decision)`, `get_decision(task_id)`
+- `record_tool_call(*, task_id, agent, tool, args, result_preview="", round=0)`, `tool_calls_for(task_id)`
+- `prune(*, before: float) -> int` — atomically deletes tasks created before `before` (unix timestamp) and their child messages/decisions/tool_calls; returns deleted task count.
+
+## HTTP Server & Endpoints
+
+Start: `a5c-murmur` or `python -m a5c_murmur.server` (default `http://127.0.0.1:8001`).
+UI routes at `/ui`, `/ui/agents`, `/ui/debates`, `/ui/debates/{task_id}`.
+
+- `GET /api/agents` -> `[{role, status, pid, last_seen, age_seconds, active_tasks, last_error, stale}]`
+- `GET /api/agents/{role}` -> single agent dict + `extra` (custom status hash fields); 404 if unknown
+- `GET /api/debates?limit=50` (`1..500`) -> `[{task_id, label, created_at, closed_at, decision}]`
+- `GET /api/debates/{task_id}` -> `{task_id, messages, decision}` (404 if no messages)
+- `GET /api/debates/{task_id}/live` -> `{task_id, messages}` (read directly from bus stream)
+- `GET /api/debates/{task_id}/tools` -> tool call rows ordered by `ts`
+- `GET /api/bus/recent?stream=<name>&limit=20` (`1..500`) -> `[{id, fields}]`, newest first
+
+## Environment Variables
+
+- `A5C_MURMUR_BUS` — `redis` | `memory` (default `redis`)
+- `REDIS_URL` — Redis URL (default `redis://localhost:6379`)
+- `A5C_MURMUR_DB` — SQLite journal path (default `~/.a5c-murmur/murmur.db`)
+- `A5C_MURMUR_HOST` — bind host (default `127.0.0.1`)
+- `A5C_MURMUR_PORT` — bind port (default `8001`)
+
+## Examples
+
+- `examples/quickstart.py` — two agents reaching quorum + journaling on `InMemoryBus`
+- `examples/chatbot_demo.py` — two-agent conversation on `InMemoryBus`
+- `examples/debate_demo.py` — full propose/challenge/revise/agree cycle
+- `examples/redis_demo.py` — real Redis multi-process daemons
